@@ -9,30 +9,63 @@ import (
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
 )
 
+type BroadcastBody struct {
+	Type string `json:"type"`
+	Message int `json:"message"`
+}
+
+type BroadcastOk struct {
+	Type string `json:"type"`
+}
+
+type ReadBody struct {
+	Type string `json:"type"`
+}
+
+type ReadOk struct {
+	Type string `json:"type"`
+	Messages []int `json:"messages"`
+}
+
+type TopologyBody struct {
+	Type string `json:"type"`
+	Topology map[string][]string `json:"topology"`
+}
+
+type TopologyOk struct {
+	Type string `json:"type"`
+}
+
+type NeighborBroadcastBody struct {
+	Type string `json:"type"`
+	Messages []int `json:"messages"`
+}
+
+type NeighborBroadcastOk struct {
+	Type string `json:"type"`
+	AddedMessages []int `json:"added_messages"`
+}
+
 func main() {
 	n := maelstrom.NewNode()
 
-	var mtx sync.Mutex
-	var messages []int
+	var nodeMtx sync.Mutex
+	var nodeMsgs []int
 
-	var nMtx sync.Mutex
-	var neighborMessages map[string][]int
+	var neighborMtx sync.Mutex
+	neighborMsgs := make(map[string][]int)
 
 	n.Handle("broadcast", func(msg maelstrom.Message) error {
-		// Unmarshall message
-		var body map[string] any
+		// Unmarshall JSON
+		var body BroadcastBody
 		if err := json.Unmarshal(msg.Body, &body); err != nil {
 			return err
 		}
 
 		// Handle node internal state
-		mtx.Lock()
-		messages = append(messages, int(body["message"].(float64)))
-		mtx.Unlock()
-		
-		delete(body, "message")
-
-		body["type"] = "broadcast_ok"
+		nodeMtx.Lock()
+		nodeMsgs = append(nodeMsgs, body.Message)
+		nodeMtx.Unlock()
 
 		// Handle gossip protocol
 		nodeID := n.ID()
@@ -43,114 +76,104 @@ func main() {
 				continue
 			}
 
-			gossipBody := make(map[string]any)
+			var gossipBody NeighborBroadcastBody
 
-			mtx.Lock()
-			
-			var neighborBroadcastMsgs []int
+			nodeMtx.Lock()
+			var gossipBodyMsgs []int
 
-			for _, msg := range messages {
-				nMtx.Lock()
+			for _, msg := range nodeMsgs {
+				neighborMtx.Lock()
 
-				if slices.Contains(neighborMessages[neighborID], msg) {
-					nMtx.Unlock()
+				if slices.Contains(neighborMsgs[neighborID], msg) {
+					neighborMtx.Unlock()
 					continue
 				}
 
-				neighborBroadcastMsgs = append(neighborBroadcastMsgs, msg)
-				nMtx.Unlock()
+				gossipBodyMsgs = append(gossipBodyMsgs, msg)
+				neighborMtx.Unlock()
 			}
 
-			gossipBody["type"] = "neighbor_broadcast"
-			gossipBody["messages"] = neighborBroadcastMsgs
+			gossipBody.Type = "neighbor_broadcast"
+			gossipBody.Messages = gossipBodyMsgs
 
-			mtx.Unlock()
+			nodeMtx.Unlock()
 
 			n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
 				// Unmarshall message
-				var body map[string] any
-				if err := json.Unmarshal(msg.Body, &body); err != nil {
+				var neighborOk NeighborBroadcastOk
+				if err := json.Unmarshal(msg.Body, &neighborOk); err != nil {
 					return err
 				}
 
 				// Update neighbor state
-				nMtx.Lock()
-				added_messages := body["added_messages"].([]interface{})
-
-				for _, msg := range added_messages {
-					neighborBroadcastMsgs = append(neighborBroadcastMsgs, int(msg.(float64)))
+				neighborMtx.Lock()
+				for _, msg := range neighborOk.AddedMessages {
+					neighborMsgs[neighborID] = append(neighborMsgs[neighborID], msg)
 				}
 
-				nMtx.Unlock()
+				neighborMtx.Unlock()
 
 				return nil
 			})
 		}
 		
-		return n.Reply(msg, body)
+		ack := BroadcastOk{Type: "broadcast_ok"}
+		return n.Reply(msg, ack)
 	})
 
 	n.Handle("neighbor_broadcast", func(msg maelstrom.Message) error {
 		// Unmarshall message
-		var body map[string] any
+		var body NeighborBroadcastBody
 		if err := json.Unmarshal(msg.Body, &body); err != nil {
 			return err
-		}
-
-		fNewMessages := body["messages"].([]interface{})
-		newMessages := []int{}
-		for _, msg := range fNewMessages {
-			newMessages = append(newMessages, int(msg.(float64)))
 		}
 
 		var addedMessages []int
 
 		// Handle node internal state
-		mtx.Lock()
+		nodeMtx.Lock()
 
-		for _, message := range newMessages {
-			if (!slices.Contains(messages, message)) {
-				messages = append(messages, message)
+		for _, message := range body.Messages {
+			if (!slices.Contains(nodeMsgs, message)) {
+				nodeMsgs = append(nodeMsgs, message)
 				addedMessages = append(addedMessages, message)
 			}
 		}
 
-		mtx.Unlock()
+		nodeMtx.Unlock()
 
-		// Format response
-		body["type"] = "neighbor_broadcast_ok"
-		delete(body, "messages")
-		body["added_messages"] = addedMessages
-
-		// Send reply
-		return n.Reply(msg, body)
+		ack := NeighborBroadcastOk{
+			Type: "neighbor_broadcast_ok",
+			AddedMessages: addedMessages,
+		}
+		return n.Reply(msg, ack)
 	})
 
 	n.Handle("read", func(msg maelstrom.Message) error {
-		var body map[string] any
+		var body ReadBody
 		if err := json.Unmarshal(msg.Body, &body); err != nil {
 			return err
 		}
 
-		mtx.Lock()
-		body["messages"] = messages
-		mtx.Unlock()
-		
-		body["type"] = "read_ok"
-
-		return n.Reply(msg, body)
+		nodeMtx.Lock()
+		ack := ReadOk{
+			Type: "read_ok",
+			Messages: nodeMsgs,
+		}
+		nodeMtx.Unlock()
+		return n.Reply(msg, ack)
 	})
 
 	n.Handle("topology", func(msg maelstrom.Message) error {
-		var body map[string] any
+		var body TopologyBody
 		if err := json.Unmarshal(msg.Body, &body); err != nil {
 			return err
 		}
-		
-		body["type"] = "topology_ok"
-		delete(body, "topology")
 
-		return n.Reply(msg, body)
+		ack := TopologyOk{
+			Type: "topology_ok",
+		}
+		return n.Reply(msg, ack)
 	})
 
 	if err := n.Run(); err != nil {
