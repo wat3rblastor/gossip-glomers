@@ -7,44 +7,8 @@ import (
 	"slices"
 
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
+
 )
-
-type BroadcastBody struct {
-	Type string `json:"type"`
-	Message int `json:"message"`
-}
-
-type BroadcastOk struct {
-	Type string `json:"type"`
-}
-
-type ReadBody struct {
-	Type string `json:"type"`
-}
-
-type ReadOk struct {
-	Type string `json:"type"`
-	Messages []int `json:"messages"`
-}
-
-type TopologyBody struct {
-	Type string `json:"type"`
-	Topology map[string][]string `json:"topology"`
-}
-
-type TopologyOk struct {
-	Type string `json:"type"`
-}
-
-type NeighborBroadcastBody struct {
-	Type string `json:"type"`
-	Messages []int `json:"messages"`
-}
-
-type NeighborBroadcastOk struct {
-	Type string `json:"type"`
-	AddedMessages []int `json:"added_messages"`
-}
 
 func main() {
 	n := maelstrom.NewNode()
@@ -54,6 +18,9 @@ func main() {
 
 	var neighborMtx sync.Mutex
 	neighborMsgs := make(map[string][]int)
+
+	var topologyMtx sync.Mutex
+	topology := make(map[string][]string)
 
 	n.Handle("broadcast", func(msg maelstrom.Message) error {
 		// Unmarshall JSON
@@ -68,52 +35,17 @@ func main() {
 		nodeMtx.Unlock()
 
 		// Handle gossip protocol
-		nodeID := n.ID()
-		nodeIDs := n.NodeIDs()
+		nodeID := n.ID()	
 		
-		for _, neighborID := range nodeIDs {
-			if nodeID == neighborID {
-				continue
-			}
+		topologyMtx.Lock()
+		neighborIDs := topology[nodeID]
+		topologyMtx.Unlock()
 
-			var gossipBody NeighborBroadcastBody
-
-			nodeMtx.Lock()
-			var gossipBodyMsgs []int
-
-			for _, msg := range nodeMsgs {
-				neighborMtx.Lock()
-
-				if slices.Contains(neighborMsgs[neighborID], msg) {
-					neighborMtx.Unlock()
-					continue
-				}
-
-				gossipBodyMsgs = append(gossipBodyMsgs, msg)
-				neighborMtx.Unlock()
-			}
-
-			gossipBody.Type = "neighbor_broadcast"
-			gossipBody.Messages = gossipBodyMsgs
-
-			nodeMtx.Unlock()
+		for _, neighborID := range neighborIDs {
+			gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs[neighborID], &nodeMtx, &neighborMtx)
 
 			n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
-				// Unmarshall message
-				var neighborOk NeighborBroadcastOk
-				if err := json.Unmarshal(msg.Body, &neighborOk); err != nil {
-					return err
-				}
-
-				// Update neighbor state
-				neighborMtx.Lock()
-				for _, msg := range neighborOk.AddedMessages {
-					neighborMsgs[neighborID] = append(neighborMsgs[neighborID], msg)
-				}
-
-				neighborMtx.Unlock()
-
-				return nil
+				return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs[neighborID])
 			})
 		}
 		
@@ -142,6 +74,28 @@ func main() {
 
 		nodeMtx.Unlock()
 
+		// Continue broadcast to neighbors
+		nodeID := n.ID()
+		srcID := msg.Src
+
+		topologyMtx.Lock()
+		neighborIDs := topology[nodeID]
+		topologyMtx.Unlock()
+
+		for _, neighborID := range neighborIDs {
+			if neighborID == srcID {
+				continue
+			}
+
+			for _, neighborID := range neighborIDs {
+				gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs[neighborID], &nodeMtx, &neighborMtx)
+
+				n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
+					return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs[neighborID])
+				})
+			}
+		}
+
 		ack := NeighborBroadcastOk{
 			Type: "neighbor_broadcast_ok",
 			AddedMessages: addedMessages,
@@ -169,6 +123,10 @@ func main() {
 		if err := json.Unmarshal(msg.Body, &body); err != nil {
 			return err
 		}
+
+		topologyMtx.Lock()
+		topology = body.Topology
+		topologyMtx.Unlock()
 
 		ack := TopologyOk{
 			Type: "topology_ok",
