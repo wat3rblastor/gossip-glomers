@@ -3,11 +3,10 @@ package main
 import (
 	"encoding/json"
 	"log"
-	"sync"
 	"slices"
+	"sync"
 
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
-
 )
 
 func main() {
@@ -35,20 +34,26 @@ func main() {
 		nodeMtx.Unlock()
 
 		// Handle gossip protocol
-		nodeID := n.ID()	
-		
+		nodeID := n.ID()
+
 		topologyMtx.Lock()
 		neighborIDs := topology[nodeID]
 		topologyMtx.Unlock()
 
 		for _, neighborID := range neighborIDs {
-			gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs[neighborID], &nodeMtx, &neighborMtx)
+			nodeMtx.Lock()
+			gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs, neighborID, &neighborMtx)
+			nodeMtx.Unlock()
+
+			if len(gossipBody.Messages) == 0 {
+				continue
+			}
 
 			n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
-				return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs[neighborID])
+				return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs, neighborID, gossipBody.Messages)
 			})
 		}
-		
+
 		ack := BroadcastOk{Type: "broadcast_ok"}
 		return n.Reply(msg, ack)
 	})
@@ -60,15 +65,12 @@ func main() {
 			return err
 		}
 
-		var addedMessages []int
-
 		// Handle node internal state
 		nodeMtx.Lock()
 
 		for _, message := range body.Messages {
-			if (!slices.Contains(nodeMsgs, message)) {
+			if !slices.Contains(nodeMsgs, message) {
 				nodeMsgs = append(nodeMsgs, message)
-				addedMessages = append(addedMessages, message)
 			}
 		}
 
@@ -87,18 +89,21 @@ func main() {
 				continue
 			}
 
-			for _, neighborID := range neighborIDs {
-				gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs[neighborID], &nodeMtx, &neighborMtx)
+			nodeMtx.Lock()
+			gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs, neighborID, &neighborMtx)
+			nodeMtx.Unlock()
 
-				n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
-					return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs[neighborID])
-				})
+			if len(gossipBody.Messages) == 0 {
+				continue
 			}
+
+			n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
+				return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs, neighborID, gossipBody.Messages)
+			})
 		}
 
 		ack := NeighborBroadcastOk{
 			Type: "neighbor_broadcast_ok",
-			AddedMessages: addedMessages,
 		}
 		return n.Reply(msg, ack)
 	})
@@ -111,7 +116,7 @@ func main() {
 
 		nodeMtx.Lock()
 		ack := ReadOk{
-			Type: "read_ok",
+			Type:     "read_ok",
 			Messages: nodeMsgs,
 		}
 		nodeMtx.Unlock()

@@ -34,5 +34,4 @@ type NeighborBroadcastBody struct {
 
 type NeighborBroadcastOk struct {
 	Type string `json:"type"`
-	AddedMessages []int `json:"added_messages"`
 }
