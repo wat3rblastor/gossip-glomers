@@ -76,32 +76,6 @@ func main() {
 
 		nodeMtx.Unlock()
 
-		// Continue broadcast to neighbors
-		nodeID := n.ID()
-		srcID := msg.Src
-
-		topologyMtx.Lock()
-		neighborIDs := topology[nodeID]
-		topologyMtx.Unlock()
-
-		for _, neighborID := range neighborIDs {
-			if neighborID == srcID {
-				continue
-			}
-
-			nodeMtx.Lock()
-			gossipBody := createNeighborBroadcastBody(nodeMsgs, neighborMsgs, neighborID, &neighborMtx)
-			nodeMtx.Unlock()
-
-			if len(gossipBody.Messages) == 0 {
-				continue
-			}
-
-			n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
-				return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs, neighborID, gossipBody.Messages)
-			})
-		}
-
 		ack := NeighborBroadcastOk{
 			Type: "neighbor_broadcast_ok",
 		}
@@ -130,7 +104,17 @@ func main() {
 		}
 
 		topologyMtx.Lock()
-		topology = body.Topology
+		nodeIDs := n.NodeIDs()
+
+		for _, nodeID := range nodeIDs {
+			for _, neighborID := range nodeIDs {
+				if nodeID == neighborID {
+					continue
+				}
+				topology[nodeID] = append(topology[nodeID], neighborID)
+			}
+		}
+
 		topologyMtx.Unlock()
 
 		ack := TopologyOk{
