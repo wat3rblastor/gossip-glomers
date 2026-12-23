@@ -5,9 +5,29 @@ import (
 	"log"
 	"slices"
 	"sync"
+	"time"
 
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
 )
+
+func message_sender(n *maelstrom.Node, ch chan NeighborMsg, neighborMtx *sync.Mutex, neighborMsgs map[string][]int) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+
+	var buffer []NeighborMsg
+
+	for {
+		select {
+		case <-ticker.C:
+			for _, neighborMsg := range buffer {
+				n.RPC(neighborMsg.NeighborID, neighborMsg.Body, func(msg maelstrom.Message) error {
+					return neighborBroadcastHandler(msg, neighborMtx, neighborMsgs, neighborMsg.NeighborID, neighborMsg.Body.Messages)
+				})
+			}
+		case neighborMsg := <-ch:
+			buffer = append(buffer, neighborMsg)
+		}
+	}
+}
 
 func main() {
 	n := maelstrom.NewNode()
@@ -20,6 +40,10 @@ func main() {
 
 	var topologyMtx sync.Mutex
 	topology := make(map[string][]string)
+
+	ch := make(chan NeighborMsg)
+
+	go message_sender(n, ch, &neighborMtx, neighborMsgs)
 
 	n.Handle("broadcast", func(msg maelstrom.Message) error {
 		// Unmarshall JSON
@@ -49,9 +73,12 @@ func main() {
 				continue
 			}
 
-			n.RPC(neighborID, gossipBody, func(msg maelstrom.Message) error {
-				return neighborBroadcastHandler(msg, &neighborMtx, neighborMsgs, neighborID, gossipBody.Messages)
-			})
+			neighborMsg := NeighborMsg{
+				NeighborID: neighborID,
+				Body: gossipBody,
+			}
+
+			ch <- neighborMsg
 		}
 
 		ack := BroadcastOk{Type: "broadcast_ok"}

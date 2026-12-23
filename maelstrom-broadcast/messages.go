@@ -35,3 +35,8 @@ type NeighborBroadcastBody struct {
 type NeighborBroadcastOk struct {
 	Type string `json:"type"`
 }
+
+type NeighborMsg struct {
+	Body NeighborBroadcastBody
+	NeighborID string
+}
