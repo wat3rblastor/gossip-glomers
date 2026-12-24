@@ -26,23 +26,22 @@ type ReadOk struct {
 func main() {
 	node := maelstrom.NewNode()
 
-	kv := maelstrom.NewSeqKV(node)
 	var kvMtx sync.Mutex
+	kv := maelstrom.NewSeqKV(node)
 
 	ctx := context.Background()
 
 	node.Handle("add", func(msg maelstrom.Message) error {
+		nodeID := node.ID()
+
 		var body AddBody
 		if err := json.Unmarshal(msg.Body, &body); err != nil {
 			return err
 		}
-
-		nodeID := node.ID()
 		delta := body.Delta
 
 		kvMtx.Lock()
 		curVal, err := kv.ReadInt(ctx, nodeID)
-		kvMtx.Unlock() 
 
 		if err != nil {
 			kv.Write(ctx, nodeID, 0)
@@ -54,6 +53,7 @@ func main() {
 		if err := kv.Write(ctx, nodeID, nextVal); err != nil {
 			return err
 		}
+		kvMtx.Unlock()
 
 		ack := AddOk { Type: "add_ok" }
 
@@ -62,18 +62,26 @@ func main() {
 
 	node.Handle("read", func(msg maelstrom.Message) error {
 		nodeID := node.ID()
+		nodeIDs := node.NodeIDs()
+		counter := 0
 
-		kvMtx.Lock()
-		val, err := kv.ReadInt(ctx, nodeID)
-		kvMtx.Unlock()
+		for _, id := range nodeIDs {
+			val, err := kv.ReadInt(ctx, id)
 
-		if err != nil {
-			return err
+			if err != nil {
+				if id == nodeID {
+					return err
+				}
+				// If the other nodes are not initiated, we ignore
+				val = 0
+			}
+
+			counter += val
 		}
 
 		ack := ReadOk{
 			Type: "read_ok",
-			Value: val,
+			Value: counter,
 		}
 
 		return node.Reply(msg, ack)
