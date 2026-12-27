@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"sync"
+	"context"
 	"encoding/json"
 
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
@@ -11,13 +12,14 @@ import (
 func main() {
 	n := maelstrom.NewNode()
 
+	ctx := context.Background()
+
 	// Idx is the offsets, msg is the value
 	store := make(map[string][]int)
 	var storeMtx sync.Mutex
 
 	// Stores the idx of the first uncommitted log
-	committedOffsets := make(map[string]int)
-	var committedOffsetsMtx sync.Mutex
+	committedOffsets := maelstrom.NewSeqKV(n)
 	
 	n.Handle("send", func(msg maelstrom.Message) error {
 		var body SendBody
@@ -80,9 +82,20 @@ func main() {
 		offsets := body.Offsets
 
 		for key, offset := range offsets {
-			committedOffsetsMtx.Lock()
-			committedOffsets[key] = max(committedOffsets[key], offset)
-			committedOffsetsMtx.Unlock()
+			for {
+				curOffset, err := committedOffsets.ReadInt(ctx, key)
+			
+				if err != nil {
+					curOffset = 0
+				}
+
+				nextOffset := max(offset, curOffset)
+
+				err = committedOffsets.CompareAndSwap(ctx, key, curOffset, nextOffset, true)
+				if err == nil {
+					break
+				}
+			}
 		}
 
 		ack := CommitOffsetsOk{
@@ -103,14 +116,13 @@ func main() {
 		offsets := make(map[string]int)
 
 		for _, key := range keys {
-			committedOffsetsMtx.Lock()
-			if _, ok := committedOffsets[key]; !ok {
-				committedOffsetsMtx.Unlock()
-				continue
-			} 
+			offset, err := committedOffsets.ReadInt(ctx, key)
 			
-			offsets[key] = committedOffsets[key]
-			committedOffsetsMtx.Unlock()
+			if err != nil {
+				continue
+			}
+			
+			offsets[key] = offset
 		}
 
 		ack := ListCommittedOffsetsOk{
