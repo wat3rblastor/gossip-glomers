@@ -107,9 +107,11 @@ func main() {
 					curOffset = 0
 				}
 
-				nextOffset := max(offset, curOffset)
+				if offset < curOffset {
+					continue
+				}
 
-				err = committedOffsets.CompareAndSwap(ctx, key, curOffset, nextOffset, true)
+				err = committedOffsets.CompareAndSwap(ctx, key, curOffset, offset, true)
 				if err == nil {
 					break
 				}
