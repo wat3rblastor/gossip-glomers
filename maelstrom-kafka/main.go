@@ -18,7 +18,7 @@ func main() {
 	store := make(map[string][]int)
 	var storeMtx sync.Mutex
 
-	// Stores the idx of the first uncommitted log
+	// Stores the idx of the last committed offset
 	committedOffsets := maelstrom.NewSeqKV(n)
 	
 	n.Handle("send", func(msg maelstrom.Message) error {
