@@ -2,7 +2,6 @@ package main
 
 import (
 	"log"
-	"sync"
 	"context"
 	"encoding/json"
 
@@ -14,10 +13,11 @@ func main() {
 
 	ctx := context.Background()
 
-	// Idx is the offsets, msg is the value
-	store := make(map[string][]int)
-	var storeMtx sync.Mutex
+	// Contains a map of string to slices
+	// Within the slice, the index is the offset, the value is the msg
+	store := maelstrom.NewLinKV(n)
 
+	// Contains a map of string to int
 	// Stores the idx of the last committed offset
 	committedOffsets := maelstrom.NewSeqKV(n)
 	
@@ -30,11 +30,27 @@ func main() {
 		key := body.Key
 		val := body.Msg
 
-		storeMtx.Lock()
-		store[key] = append(store[key], val)
-		offset := len(store[key]) - 1
-		storeMtx.Unlock()
+		var offset int
 
+		for {
+			var logs []int
+			var newLogs []int
+
+			err := store.ReadInto(ctx, key, &logs)
+			if err == nil {
+				newLogs = logs
+			}
+			
+			newLogs = append(newLogs, val)
+			offset = len(newLogs) - 1
+
+			err = store.CompareAndSwap(ctx, key, logs, newLogs, true)
+
+			if err == nil {
+				break
+			}
+		}
+		
 		ack := SendOk{
 			Type: "send_ok",
 			Offset: offset,
@@ -54,15 +70,17 @@ func main() {
 		msgs := make(map[string][][]int)
 
 		for key, offset := range offsets {
-			storeMtx.Lock()
-			for idx, val := range store[key] {
-				if idx < offset {
-					continue
-				}
 
-				msgs[key] = append(msgs[key], []int{idx, val})
+			var logs []int
+			err := store.ReadInto(ctx, key, &logs)
+
+			if err != nil {
+				continue
 			}
-			storeMtx.Unlock()
+
+			for idx := offset; idx < len(logs); idx++ {
+				msgs[key] = append(msgs[key], []int{idx, logs[idx]})
+			}
 		}
 
 		ack := PollOk{
