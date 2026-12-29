@@ -63,6 +63,22 @@ func handleTxns(node Node, msg maelstrom.Message) error {
 
 		if len(wTxns.Txns) > 0 {
 			ch <- wTxns
+
+			id := n.ID()
+			nodeIDs := n.NodeIDs()
+			for _, nodeID := range nodeIDs {
+				if id == nodeID {
+					continue
+				}
+
+				broadcastBody := BroadcastBody{
+					Type: "broadcast",
+					WTxns: wTxns,
+				}
+				n.RPC(nodeID, broadcastBody, func(msg maelstrom.Message) error {
+					return nil
+				})
+			}
 		}
 
 		ack := TxnOk {
@@ -72,3 +88,22 @@ func handleTxns(node Node, msg maelstrom.Message) error {
 
 		return n.Reply(msg, ack)
 	}
+
+func handleBroadcast(node Node, msg maelstrom.Message) error {
+	n := node.N
+	ch := node.Ch
+
+	var body BroadcastBody
+	if err := json.Unmarshal(msg.Body, &body); err != nil {
+		return err
+	}
+
+	wTxns := body.WTxns
+	ch <- wTxns
+
+	ack := BroadcastOk{
+		Type: "broadcast_ok",
+	}
+
+	return n.Reply(msg, ack)
+}

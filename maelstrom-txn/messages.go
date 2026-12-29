@@ -16,7 +16,7 @@ type WriteTxns struct {
 
 type BroadcastBody struct {
 	Type string `json:"type"`
-	Txns [][]any `json:"txn"`
+	WTxns WriteTxns `json:"wtxn"`
 }
 
 type BroadcastOk struct {

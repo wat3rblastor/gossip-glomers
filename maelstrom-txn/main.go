@@ -36,6 +36,10 @@ func main() {
 		return handleTxns(node, msg)
 	})
 
+	n.Handle("broadcast", func(msg maelstrom.Message) error {
+		return handleBroadcast(node, msg)
+	})
+
 	if err := n.Run(); err != nil {
 		log.Fatal(err)
 	}
