@@ -9,22 +9,44 @@ import (
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
 )
 
-type TxnBody struct {
-	Type string `json:"type"`
-	Txn [][]any `json:"txn"`
+// Receives transactions from the channel
+// Each message is a 
+func applyTxns(node Node, ch chan WriteTxns) {
+	kv := node.kv
+	kvMtx := node.kvMtx
+	
+	for wTxns := range ch {
+		for _, txn := range wTxns.Txns {
+				key := int(txn[1].(float64))
+				val := int(txn[2].(float64))
+
+				kvMtx.Lock()
+				kv[key] = val
+				kvMtx.Unlock()
+			}
+	}
 }
 
-type TxnOk struct {
-	Type string `json:"type"`
-	Txn [][]any `json:"txn"`
+type Node struct {
+	n *maelstrom.Node
+	kv map[int]int
+	kvMtx *sync.Mutex
 }
 
 func main() {
 	n := maelstrom.NewNode()
-
-	var kvMtx sync.Mutex
 	kv := make(map[int]int)
-	
+	var kvMtx sync.Mutex
+
+	node := Node {
+		n,
+		kv,
+		&kvMtx,
+	}
+
+	ch := make(chan WriteTxns)
+
+	go applyTxns(node, ch)
 
 	n.Handle("txn", func(msg maelstrom.Message) error {
 		var body TxnBody
@@ -32,12 +54,14 @@ func main() {
 			return err
 		}
 
-		txn := body.Txn
+		txns := body.Txns
 
-		for _, t := range txn {
+		var wTxns WriteTxns
 
-			rw := string(t[0].(string))
-			key := int(t[1].(float64))
+		for _, txn := range txns {
+
+			rw := string(txn[0].(string))
+			key := int(txn[1].(float64))
 
 			switch rw {
 			case "r":
@@ -46,22 +70,22 @@ func main() {
 				kvMtx.Unlock()
 				
 				if ok {
-					t[2] = val
+					txn[2] = val
 				}
 			case "w":
-				val := int(t[2].(float64))
-
-				kvMtx.Lock()
-				kv[key] = val
-				kvMtx.Unlock()
+				wTxns.Txns = append(wTxns.Txns, txn)
 			default:
 				return errors.New("Invalid transaction")
 			}
 		}
 
+		if len(wTxns.Txns) > 0 {
+			ch <- wTxns
+		}
+
 		ack := TxnOk {
 			Type: "txn_ok",
-			Txn: txn,
+			Txns: txns,
 		}
 
 		return n.Reply(msg, ack)
