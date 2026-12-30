@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"encoding/json"
+	"math/rand/v2"
 
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
 )
@@ -39,6 +40,18 @@ func handleTxns(node Node, msg maelstrom.Message) error {
 		txns := body.Txns
 
 		var wTxns WriteTxns
+
+		// Test aborting 5% of transactions
+		if rand.IntN(100) < 5 {
+			return n.Reply(
+				msg,
+				map[string]any{
+					"type": "error",
+					"code": maelstrom.TxnConflict,
+					"text": "txn abort",
+				},
+			)
+		}
 
 		for _, txn := range txns {
 
